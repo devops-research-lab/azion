@@ -1,96 +1,81 @@
 name: Deploy to Production
-
 on:
-  workflow_dispatch:
-  push:
-    branches:
-      - master
-
+  push: null
+  workflow_dispatch: null
 jobs:
   build:
     runs-on: ubuntu-latest
     container:
       image: golang:1.20
     env:
-      CGO_ENABLED: 0 # Statically linked
-
+      CGO_ENABLED: 0
     steps:
-      - name: Setting GIT
-        run: git config --global url."https://${{ secrets.GLOBAL_TOKEN }}:x-oauth-basic@github.com/aziontech".insteadOf "https://github.com/aziontech"
+    - name: Setting GIT
+      run: git config --global url."https://${{ secrets.GLOBAL_TOKEN }}:x-oauth-basic@github.com/aziontech".insteadOf
+        "https://github.com/aziontech"
+    - name: Checkout code
+      uses: actions/checkout@v3
+      with:
+        fetch-depth: 0
+    - name: Setting up a secure repository
+      run: git config --global --add safe.directory /__w/azion/azion
+    - name: Bump version and push tag
+      id: tag_ver
+      uses: anothrNick/github-tag-action@1.37.0
+      env:
+        RELEASE_BRANCHES: master
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    - name: Refresh git
+      run: git fetch --tags
+    - name: Build
+      env:
+        STORAGE_API: ${{ secrets.STORAGE_API_STAGE }}
+      run: make build ENVFILE=./env/prod
+    - name: Cross-build
+      env:
+        STORAGE_API: ${{ secrets.STORAGE_API_STAGE }}
+      run: make cross-build ENVFILE=./env/prod
+    - name: Install AWS CLI
+      run: 'apt update
 
-      - name: Checkout code
-        uses: actions/checkout@v3
-        with:
-          fetch-depth: 0
+        apt install -y awscli
 
-      - name: Setting up a secure repository
-        run: git config --global --add safe.directory /__w/azion/azion
-
-      - name: Bump version and push tag
-        id: tag_ver
-        uses: anothrNick/github-tag-action@1.37.0
-        env:
-          RELEASE_BRANCHES: master
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Refresh git
-        run: git fetch --tags
-
-      - name: Build
-        env: 
-          STORAGE_API: ${{ secrets.STORAGE_API_STAGE }}
-        run: make build ENVFILE=./env/prod
-
-      - name: Cross-build
-        env: 
-          STORAGE_API: ${{ secrets.STORAGE_API_STAGE }}
-        run: make cross-build ENVFILE=./env/prod
-
-      - name: Install AWS CLI
-        run: |
-          apt update
-          apt install -y awscli
-
-      - name: Configure AWS Credentials (azion-downloads)
-        uses: aws-actions/configure-aws-credentials@v1
-        with:
-          aws-access-key-id: ${{ secrets.CLI_S3_DOWNLOADS_ID }}
-          aws-secret-access-key: ${{ secrets.CLI_S3_DOWNLOADS_SECRET }}
-          aws-region: us-east-1
-
-      - name: Upload to azion-downloads production dir
-        run: |
-          while read spec; \
-          do\
-            distro=$(echo ${spec} | cut -d/ -f1);\
-            goarch=$(echo ${spec} | cut -d/ -f2);\
-            arch=$(echo ${goarch} | sed 's/386/x86_32/g; s/amd64/x86_64/g; s/arm$/arm32/g;');\
-            cp dist/$distro/$arch/azion* dist/$distro/$arch/azion; 
-            aws s3 cp --no-progress --recursive \
-              --exclude "*" --include "azion*" \
-              dist/$distro/$arch/ s3://azion-downloads/$distro/$arch/; \
-          done < BUILD
-
-      - name: set bin_version environment variable 
-        run: echo "BIN_VERSION=$(git describe --tags)" >> $GITHUB_ENV
-          
-
-      - uses: goreleaser/goreleaser-action@v2
-        with:
-          distribution: goreleaser
-          version: latest
-          args: release --rm-dist
-        env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_GITHUB_TOKEN }}
-          API_URL: https://api.azionapi.net
-          STORAGE_URL: https://storage-api.azion.com
-          AUTH_URL: https://sso.azion.com/api/user/me
-          TEMPLATE_BRANCH: main
-          
-      - uses: dawidd6/action-homebrew-bump-formula@v3
-        with:
-          token: ${{secrets.RELEASE_GITHUB_TOKEN}}
-          formula: azion
-          tag: ${{ env.BIN_VERSION }}
-
-
+        '
+    - name: Configure AWS Credentials (azion-downloads)
+      uses: aws-actions/configure-aws-credentials@v1
+      with:
+        aws-access-key-id: ${{ secrets.CLI_S3_DOWNLOADS_ID }}
+        aws-secret-access-key: ${{ secrets.CLI_S3_DOWNLOADS_SECRET }}
+        aws-region: us-east-1
+    - name: Upload to azion-downloads production dir
+      run: "while read spec; \\\ndo\\\n  distro=$(echo ${spec} | cut -d/ -f1);\\\n  goarch=$(echo ${spec}\
+        \ | cut -d/ -f2);\\\n  arch=$(echo ${goarch} | sed 's/386/x86_32/g; s/amd64/x86_64/g; s/arm$/arm32/g;');\\\
+        \n  cp dist/$distro/$arch/azion* dist/$distro/$arch/azion; \n  aws s3 cp --no-progress --recursive\
+        \ \\\n    --exclude \"*\" --include \"azion*\" \\\n    dist/$distro/$arch/ s3://azion-downloads/$distro/$arch/;\
+        \ \\\ndone < BUILD\n"
+    - name: set bin_version environment variable
+      run: echo "BIN_VERSION=$(git describe --tags)" >> $GITHUB_ENV
+    - uses: goreleaser/goreleaser-action@v2
+      with:
+        distribution: goreleaser
+        version: latest
+        args: release --rm-dist
+      env:
+        GITHUB_TOKEN: ${{ secrets.RELEASE_GITHUB_TOKEN }}
+        API_URL: https://api.azionapi.net
+        STORAGE_URL: https://storage-api.azion.com
+        AUTH_URL: https://sso.azion.com/api/user/me
+        TEMPLATE_BRANCH: main
+  bump_brew_formula:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+      with:
+        fetch-depth: 0
+    - name: Bump Homebrew formula
+      uses: dawidd6/action-homebrew-bump-formula@v3
+      with:
+        token: ${{secrets.RELEASE_GITHUB_TOKEN}}
+        formula: azion
